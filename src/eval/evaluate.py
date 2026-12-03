@@ -26,7 +26,23 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+def _bootstrap_path() -> None:
+    """Put this project's src/ on sys.path regardless of how the file was reached.
+
+    A ConfigMap-mounted tree is symlinked (..data/..2026_..), so
+    Path(__file__).resolve() lands inside the mount's internal directory and
+    parents[1] is NOT the source root -- importing `common` then fails with
+    ModuleNotFoundError. Prefer the fixed in-container root and keep the computed
+    one as a fallback for running straight from a checkout.
+    """
+    candidates = [os.environ.get("FE_SRC", "/workspace/src"),
+                  str(Path(__file__).resolve().parents[1])]
+    for cand in candidates:
+        if cand and (Path(cand) / "common").is_dir() and cand not in sys.path:
+            sys.path.insert(0, cand)
+
+
+_bootstrap_path()
 
 from common.bench import parse_letter, render_question  # noqa: E402
 from common.config import (BENCH_PREFIX, BENCH_PRIMARY, BENCH_TASKS,  # noqa: E402

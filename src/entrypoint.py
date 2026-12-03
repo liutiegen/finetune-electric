@@ -73,6 +73,51 @@ def probe() -> int:
         failures.append(f"project contract: {type(exc).__name__}: {exc}")
         print(f"FAIL project contract: {type(exc).__name__}: {exc}", flush=True)
 
+    # Constructing the *config objects* is where signature drift bites: a field
+    # that trl/transformers renamed raises TypeError before any training step, but
+    # only once a GPU node is already billing (warmup_ratio -> warmup_steps cost
+    # one such cycle). These constructors allocate no GPU memory, so exercising
+    # them here is free.
+    try:
+        from trl import GRPOConfig, SFTConfig
+
+        from common.config import (GRPO_GRAD_ACCUM, GRPO_LR, GRPO_MAX_COMPLETION,
+                                   GRPO_NUM_GENERATIONS, GRPO_PER_DEVICE_BS, GRPO_SEED,
+                                   LORA_ALPHA, LORA_R, LORA_TARGETS, MAX_SEQ_LEN,
+                                   SFT_GRAD_ACCUM, SFT_LR, SFT_PER_DEVICE_BS)
+        sft_cfg = SFTConfig(
+            output_dir="/tmp/probe/sft", per_device_train_batch_size=SFT_PER_DEVICE_BS,
+            gradient_accumulation_steps=SFT_GRAD_ACCUM, learning_rate=SFT_LR,
+            num_train_epochs=1.0, max_steps=-1, warmup_steps=0.03,
+            lr_scheduler_type="cosine", save_strategy="no", report_to=[],
+            # this probe pod has no GPU, and TrainingArguments rejects bf16=True
+            # without one. Keep every other kwarg identical to the training run so
+            # the signature is still what gets checked; only the precision flag and
+            # the target device differ.
+            bf16=False, use_cpu=True,
+            gradient_checkpointing=False,
+            max_length=MAX_SEQ_LEN, packing=False, assistant_only_loss=True)
+        grpo_cfg = GRPOConfig(
+            output_dir="/tmp/probe/grpo", learning_rate=GRPO_LR,
+            per_device_train_batch_size=GRPO_PER_DEVICE_BS,
+            gradient_accumulation_steps=GRPO_GRAD_ACCUM,
+            num_generations=GRPO_NUM_GENERATIONS,
+            max_completion_length=GRPO_MAX_COMPLETION, max_steps=1,
+            save_strategy="no", report_to=[], bf16=False, use_cpu=True,
+            gradient_checkpointing=False,
+            use_vllm=False, temperature=1.0, seed=GRPO_SEED)
+        assert getattr(sft_cfg, "assistant_only_loss", False), "assistant_only_loss was not accepted"
+        print("OK   SFTConfig/GRPOConfig construct with the pipeline's exact kwargs",
+              flush=True)
+
+        from peft import LoraConfig
+        LoraConfig(r=LORA_R, lora_alpha=LORA_ALPHA, lora_dropout=0.0,
+                   target_modules=LORA_TARGETS, bias="none", task_type="CAUSAL_LM")
+        print("OK   LoraConfig constructs", flush=True)
+    except Exception as exc:                            # noqa: BLE001
+        failures.append(f"trainer config construction: {type(exc).__name__}: {exc}")
+        print(f"FAIL trainer config construction: {type(exc).__name__}: {exc}", flush=True)
+
     # every input the pipeline will read must exist before a GPU node comes up
     for path in ("/data/model/Qwen2.5-7B-Instruct/config.json",
                  "/data/bench/ceval_electrical_engineer/test.parquet",

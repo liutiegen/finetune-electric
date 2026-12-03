@@ -194,8 +194,11 @@ metadata:
                                 + pv("pv-input", "/", True, True)
                                 + pv("pv-output", "/output", False, False))
 
+    # probe is a pure import/assert check: 2 vCPU / 8Gi fits a g7.xlarge
+    # (4 vCPU, 14.7Gi allocatable). Asking for 16Gi pins it Pending forever on a
+    # node that reports 14.7Gi -- the probe then looks hung instead of unschedulable.
     files["10_probe.yaml"] = HEADER + job("fe-probe", "probe", gpu=False,
-                                          cpu="4", mem="16Gi", scratch="20Gi")
+                                          cpu="2", mem="8Gi", scratch="20Gi")
 
     files["20_pipeline.yaml"] = HEADER + job(
         args.pipeline_name, "pipeline", gpu=True, cpu="12", mem="56Gi", scratch="120Gi")

@@ -24,7 +24,17 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+def _bootstrap_path() -> None:
+    """See eval/evaluate.py: a ConfigMap mount is symlinked, so resolve() does not
+    point at the source root."""
+    candidates = [os.environ.get("FE_SRC", "/workspace/src"),
+                  str(Path(__file__).resolve().parents[1])]
+    for cand in candidates:
+        if cand and (Path(cand) / "common").is_dir() and cand not in sys.path:
+            sys.path.insert(0, cand)
+
+
+_bootstrap_path()
 
 from common.config import (LORA_ALPHA, LORA_DROPOUT, LORA_R, LORA_TARGETS,  # noqa: E402
                            MAX_SEQ_LEN, MODEL_PREFIX, SFT_DATA_PREFIX,
@@ -115,7 +125,10 @@ def main() -> int:
             learning_rate=args.lr,
             num_train_epochs=args.epochs,
             max_steps=args.max_steps,
-            warmup_ratio=0.03,
+            # trl 1.19's SFTConfig has no warmup_ratio; passing it raises TypeError
+            # at construction, i.e. before any training step. `warmup_steps` with a
+            # float in [0,1) is the ratio form transformers 5.x accepts.
+            warmup_steps=0.03,
             lr_scheduler_type="cosine",
             logging_steps=5,
             save_strategy="no",

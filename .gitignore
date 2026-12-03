@@ -7,3 +7,5 @@ artifacts/*.json
 artifacts/*.env
 artifacts/*.parquet
 checklists/
+data/
+docs/comparison.json

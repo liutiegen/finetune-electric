@@ -27,12 +27,12 @@ spec:
               value: "probe"
           resources:
             requests:
-              cpu: "4"
-              memory: 16Gi
+              cpu: "2"
+              memory: 8Gi
               ephemeral-storage: "20Gi"
             limits:
-              cpu: "4"
-              memory: 16Gi
+              cpu: "2"
+              memory: 8Gi
               ephemeral-storage: "20Gi"
           volumeMounts:
             - {name: data, mountPath: /data, readOnly: true}

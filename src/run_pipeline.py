@@ -21,7 +21,9 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+SRC = Path("/workspace/src")
+if (SRC / "common").is_dir() and str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
 
 from common.config import BENCH_TASKS, MODEL_PREFIX  # noqa: E402
 from common.io_utils import log, write_json  # noqa: E402

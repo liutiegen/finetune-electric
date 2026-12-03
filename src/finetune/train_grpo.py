@@ -22,7 +22,17 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+def _bootstrap_path() -> None:
+    """See eval/evaluate.py: a ConfigMap mount is symlinked, so resolve() does not
+    point at the source root."""
+    candidates = [os.environ.get("FE_SRC", "/workspace/src"),
+                  str(Path(__file__).resolve().parents[1])]
+    for cand in candidates:
+        if cand and (Path(cand) / "common").is_dir() and cand not in sys.path:
+            sys.path.insert(0, cand)
+
+
+_bootstrap_path()
 
 from common.bench import parse_letter, render_question  # noqa: E402
 from common.config import (GRPO_GRAD_ACCUM, GRPO_LR, GRPO_MAX_COMPLETION,  # noqa: E402

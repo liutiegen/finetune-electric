@@ -1,0 +1,71 @@
+{
+  "before_label": "baseline",
+  "after_label": "grpo_finetuned",
+  "before_model": "/tmp/model/Qwen2.5-7B-Instruct",
+  "after_model": "/output/grpo_lora/merged_model",
+  "primary_task": "ceval_electrical_engineer",
+  "primary": {
+    "before": 0.60472,
+    "after": 0.631268,
+    "delta_pp": 2.65
+  },
+  "macro": {
+    "before": 0.727475,
+    "after": 0.731727,
+    "delta_pp": 0.43
+  },
+  "micro": {
+    "before": 0.696646,
+    "after": 0.707317,
+    "delta_pp": 1.07
+  },
+  "micro_test": {
+    "z": 0.423,
+    "p_value": 0.6726,
+    "verdict": "improved (within noise)"
+  },
+  "per_task": [
+    {
+      "task": "ceval_electrical_engineer",
+      "title": "C-Eval 注册电气工程师",
+      "n": 339,
+      "before_acc": 0.60472,
+      "after_acc": 0.631268,
+      "delta_pp": 2.65,
+      "z": 0.711,
+      "p_value": 0.4768,
+      "verdict": "improved (within noise)"
+    },
+    {
+      "task": "cmmlu_electrical_engineering",
+      "title": "CMMLU 电气工程",
+      "n": 172,
+      "before_acc": 0.860465,
+      "after_acc": 0.860465,
+      "delta_pp": 0.0,
+      "z": 0.0,
+      "p_value": 1.0,
+      "verdict": "unchanged"
+    },
+    {
+      "task": "mmlu_electrical_engineering",
+      "title": "MMLU electrical engineering",
+      "n": 145,
+      "before_acc": 0.717241,
+      "after_acc": 0.703448,
+      "delta_pp": -1.38,
+      "z": -0.259,
+      "p_value": 0.7957,
+      "verdict": "regressed (within noise)"
+    }
+  ],
+  "n_items": 656,
+  "fewshot": 5,
+  "calibre_check": "pass: identical task set, item counts and few-shot",
+  "intermediate": {
+    "label": "sft_finetuned",
+    "primary_acc": 0.634218,
+    "macro_acc": 0.73271,
+    "micro_acc": 0.708841
+  }
+}

@@ -178,31 +178,42 @@ kubectl --kubeconfig "$KC" get nodes 2>&1 | sed 's/^/    /' || die "kubectl cann
 kubectl --kubeconfig "$KC" version -o yaml 2>/dev/null | awk '/serverVersion:/{f=1} f&&/gitVersion/{print "    apiserver "$2; exit}'
 
 say "7. node pools at desired_size=0 (no nodes, no cost)"
-mk_pool() {  # mk_pool <name> <instance-type-json> <data-disk-size>
+mk_pool() {  # mk_pool <name> <instance-type-json> <data-disk-size>; echoes the pool id
+  # NB: this runs inside $( ) in the caller, so die/exit here would only leave the
+  # subshell and the caller would carry on with an empty id -- that is exactly how
+  # a failed pool creation once printed STAGE3A PASSED. Failures print to stderr
+  # and return non-zero; the caller checks status and dies in the main shell.
   local name="$1" types="$2" dsize="$3" out pool task existing
-  existing=$(aliyun cs describe-cluster-nodepools --cluster-id "$CLUSTER_ID" --region "$REGION" 2>/dev/null \
+  existing=$(aliyun cs describe-cluster-node-pools --cluster-id "$CLUSTER_ID" --region "$REGION" 2>/dev/null \
              | jq -r --arg n "$name" '.nodepools[]?|select(.nodepool_info.name==$n)|.nodepool_info.nodepool_id' | head -1)
   if [[ -n "$existing" ]]; then echo "$existing"; return 0; fi
   out=$(aliyun cs create-cluster-node-pool \
     --cluster-id "$CLUSTER_ID" \
-    --nodepool-info "name=$name type=ess resource_group_id=$RG" \
-    --auto-scaling enable=false \
+    --nodepool-info "{\"name\":\"$name\",\"type\":\"ess\",\"resource_group_id\":\"$RG\"}" \
+    --auto-scaling '{"enable":false}' \
     --management '{"enable":false}' \
     --scaling-group "{\"key_pair\":\"$KEYPAIR\",\"vswitch_ids\":[\"$VSW_NODE\"],\"instance_types\":$types,\"instance_charge_type\":\"PostPaid\",\"image_id\":\"aliyun_4_x64_20G_container_optimized_alibase_20261103.vhd\",\"image_type\":\"AliyunLinux4ContainerOptimized\",\"system_disk_category\":\"cloud_essd\",\"system_disk_performance_level\":\"PL0\",\"data_disks\":[{\"category\":\"cloud_essd\",\"encrypted\":\"false\",\"performance_level\":\"PL0\",\"size\":$dsize}],\"internet_max_bandwidth_out\":100,\"system_disk_size\":80,\"desired_size\":0,\"internet_charge_type\":\"PayByTraffic\"}" \
     --node-config '{"node_os_config":{}}' \
     --kubernetes-config '{"runtime":"containerd","runtime_version":"2.3.4","unschedulable":false}' \
-    --tee-config tee_enable=false \
+    --tee-config '{"tee_enable":false}' \
     --region "$REGION" 2>&1)
   echo "$out" > "$ART/nodepool_${name}.json"
   pool=$(echo "$out" | jq -r '.nodepool_id // empty')
   task=$(echo "$out" | jq -r '.task_id // empty')
-  [[ -n "$pool" ]] || die "create-cluster-node-pool $name: $(echo "$out" | head -c 300)"
+  if [[ -z "$pool" ]]; then
+    echo "node pool $name creation failed: $(echo "$out" | head -c 400)" >&2
+    return 1
+  fi
   if [[ -n "$task" ]]; then
     bash "$ROOT/scripts/lib/WaitTask.sh" \
       --repeat-command "aliyun cs describe-task-info --task-id $task --region $REGION" \
       --condition '"state": *"fail"|"state": *"success"' \
-      --poll-interval 20 --max-time 1800 > "$ART/nodepool_${name}_task.json" 2>&1 \
-      || die "node pool $name creation task failed"
+      --poll-interval 20 --max-time 1800 > "$ART/nodepool_${name}_task.json" 2>&1 || {
+        echo "node pool $name creation task failed; see $ART/nodepool_${name}_task.json" >&2
+        return 1; }
+    # the task can also end in 'fail' with exit 0 from the watcher, so check it
+    grep -q '"state": *"success"' "$ART/nodepool_${name}_task.json" || {
+      echo "node pool $name task did not reach success" >&2; return 1; }
   fi
   echo "$pool"
 }
@@ -214,12 +225,16 @@ fi
 # the GPU pool carries a 200 GiB data disk: /tmp holds the staged model plus the
 # merged checkpoints, and running out of node ephemeral-storage evicts the Pod
 # mid-training
-POOL_GPU=$(mk_pool fe-gpu-np "$(echo "$GPU_TYPES_JSON" | jq -Rc 'fromjson? // .')" 200)
+POOL_GPU=$(mk_pool fe-gpu-np "$(echo "$GPU_TYPES_JSON" | jq -Rc 'fromjson? // .')" 200) \
+  || die "gpu node pool creation failed (see artifacts/nodepool_*.json)"
+[[ -n "$POOL_GPU" ]] || die "gpu node pool id is empty"
 log "gpu node pool $POOL_GPU"
 save POOL_GPU "$POOL_GPU"
 
 # a CPU pool for the probe and for utility pods; 0 nodes until needed
-POOL_CPU=$(mk_pool fe-cpu-np '["ecs.g7.xlarge","ecs.c7.xlarge","ecs.u1-c1m4.xlarge"]' 100)
+POOL_CPU=$(mk_pool fe-cpu-np '["ecs.g7.xlarge","ecs.c7.xlarge","ecs.u1-c1m4.xlarge"]' 100) \
+  || die "cpu node pool creation failed (see artifacts/nodepool_*.json)"
+[[ -n "$POOL_CPU" ]] || die "cpu node pool id is empty"
 log "cpu node pool $POOL_CPU"
 save POOL_CPU "$POOL_CPU"
 
