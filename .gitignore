@@ -6,6 +6,6 @@ __pycache__/
 artifacts/*.json
 artifacts/*.env
 artifacts/*.parquet
-checklists/
+# checklists/ is committed: they are the per-stage audit trail
 data/
 docs/comparison.json
