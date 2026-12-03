@@ -1,0 +1,9 @@
+.venv/
+data/
+logs/
+__pycache__/
+*.pyc
+artifacts/*.json
+artifacts/*.env
+artifacts/*.parquet
+checklists/
