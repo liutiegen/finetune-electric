@@ -1,0 +1,96 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>finetune-electric 实验报告</title>
+<style>
+body{font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+max-width:980px;margin:0 auto;padding:40px 24px;line-height:1.75;color:#1a1a1a;background:#fff}
+h1{font-size:1.9em;border-bottom:3px solid #1a1a1a;padding-bottom:.4em}
+h2{font-size:1.35em;margin-top:2em;border-bottom:1px solid #ddd;padding-bottom:.25em}
+h3{font-size:1.08em;margin-top:1.6em;color:#222}
+table{border-collapse:collapse;width:100%;margin:1.1em 0;font-size:.92em}
+th,td{border:1px solid #d5d5d5;padding:7px 11px;text-align:left;vertical-align:top}
+th{background:#f3f4f6;font-weight:600}
+tbody tr:nth-child(even){background:#fafafa}
+code{background:#f1f2f4;padding:2px 5px;border-radius:3px;font-size:.88em;
+font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+pre{background:#f6f8fa;padding:14px;border-radius:6px;overflow-x:auto;border:1px solid #e5e7eb}
+pre code{background:none;padding:0}
+strong{color:#000} hr{border:0;border-top:1px solid #e5e7eb;margin:2em 0}
+ul{padding-left:1.4em} li{margin:.3em 0}
+</style></head><body>
+<h1>电力领域 LLM 微调实验报告</h1>
+<p><strong>项目</strong>：finetune-electric — Qwen2.5-7B-Instruct 的 LoRA SFT + GRPO 两阶段微调 <strong>日期</strong>：2026-12-03 <strong>代码</strong>：github.com/liutiegen/finetune-electric（commit <code>a5efa57</code>） <strong>产物</strong>：<code>oss://bucket-finetune-electric/output/</code> <strong>环境</strong>：ACK <code>c8e961b19862545eb8a23501ac78cbc31</code>（cn-shanghai-n），单节点 <code>ecs.gn7t-c16g1.4xlarge</code>，NVIDIA RTX 3090 24 GB</p>
+<hr>
+<h2>1. 结论摘要</h2>
+<table><thead><tr><th>指标</th><th>baseline</th><th>SFT 后</th><th>SFT+GRPO 后</th></tr></thead><tbody><tr><td>C-Eval 注册电气工程师（主指标，339 题）</td><td>0.6047</td><td><strong>0.6342</strong></td><td>0.6313</td></tr><tr><td>CMMLU 电气工程（172 题）</td><td>0.8605</td><td>0.8605</td><td>0.8605</td></tr><tr><td>MMLU electrical engineering（145 题）</td><td>0.7172</td><td>0.7034</td><td>0.7034</td></tr><tr><td>macro（三任务均值）</td><td>0.7275</td><td><strong>0.7327</strong></td><td>0.7317</td></tr><tr><td>micro（656 题合计）</td><td>0.6966</td><td><strong>0.7088</strong></td><td>0.7073</td></tr></tbody></table>
+<p>主指标 <strong>+2.65 pp</strong>（SFT 单独 +2.95 pp），<strong>但统计上不显著</strong>（配对 McNemar 精确检验 p=0.188）。方向一致、幅度小，属于&quot;值得继续验证&quot;，而不是&quot;已证明提升&quot;。 656 题规模下，2~3 pp 的变化基本落在抽样噪声内。</p>
+<p><strong>GRPO 未在 SFT 之上带来增益</strong>（0.6342 → 0.6313，−0.29 pp）。 原因已从训练日志定位到根因（见 5.2），不是超参问题，而是提示词池对当前策略已饱和。</p>
+<hr>
+<h2>2. 任务设计</h2>
+<h3>2.1 为什么选这套评测</h3>
+<p>电力领域没有权威统一基准。ElecBench（IEEE PESGM 2025）仅开源每类 72 题，且为开放式 问答、需 LLM-as-judge 打分——裁判模型的方差大于要测量的效应。因此选用<strong>有确定答案的 多选题</strong>：判分是字符串比对，无裁判模型，完全可复现。</p>
+<table><thead><tr><th>任务</th><th>来源</th><th>划分</th><th>题数</th></tr></thead><tbody><tr><td><code>ceval_electrical_engineer</code></td><td>C-Eval <code>electrical_engineer</code></td><td>test</td><td>339</td></tr><tr><td><code>cmmlu_electrical_engineering</code></td><td>CMMLU <code>electrical_engineering</code></td><td>test</td><td>172</td></tr><tr><td><code>mmlu_electrical_engineering</code></td><td>MMLU <code>electrical_engineering</code></td><td>test</td><td>145</td></tr></tbody></table>
+<p>合计 <strong>656 题</strong>，5-shot，greedy 解码，固定 seed=1234。</p>
+<h3>2.2 数据隔离（可信度的前提）</h3>
+<ul><li><strong>评测集</strong>：上表三个学科的 <strong>test</strong> split，任何训练脚本都不读取。</li><li><strong>训练集</strong>：同族但<strong>不同学科</strong>——注册计量师(219)、大学物理(278)、</li></ul>
+<p>MMLU 概念物理(235)、高中物理(326) 的 test split，共 1058 题； 另加中文火电领域指令语料 1323 条。</p>
+<ul><li><strong>自动校验</strong>：构建时对训练/评测全部题目做标点无关归一化后取哈希交集，</li></ul>
+<p>断言 <strong>0 重叠</strong>，写入 <code>sft/build_stats.json</code>；不通过则构建失败。</p>
+<p>被评测的两个学科（<code>electrical_engineer</code> / <code>electrical_engineering</code>）从未进入训练数据。</p>
+<h3>2.3 训练数据构成</h3>
+<table><thead><tr><th>来源</th><th>条数</th></tr></thead><tbody><tr><td>注册计量师（C-Eval test）</td><td>219</td></tr><tr><td>大学物理（C-Eval test）</td><td>278</td></tr><tr><td>高中物理（C-Eval test）</td><td>326</td></tr><tr><td>MMLU 概念物理（test）</td><td>235</td></tr><tr><td>中文火电指令语料</td><td>1323</td></tr><tr><td><strong>SFT 合计</strong></td><td><strong>2381</strong></td></tr><tr><td>GRPO 提示词（C-Eval 四科）</td><td>570</td></tr></tbody></table>
+<hr>
+<h2>3. 方法</h2>
+<h3>3.1 模型与 LoRA</h3>
+<ul><li>基座：<code>Qwen/Qwen2.5-7B-Instruct</code>，7,655,986,688 参数</li><li>LoRA：r=16，alpha=32，dropout=0.05，覆盖全部 7 个投影层</li></ul>
+<p>（<code>q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj</code>）</p>
+<ul><li>可训练参数：<strong>40,370,176（0.527%）</strong></li><li>注入前用 <code>named_modules()</code> 断言目标层真实存在——peft 接受空目标列表且不报错，</li></ul>
+<p>那会得到行为与基座完全一致的&quot;微调&quot;模型</p>
+<h3>3.2 SFT</h3>
+<ul><li><code>SFTTrainer</code>，1 epoch / 149 步，batch 2 × grad_accum 8，lr 1e-4（cosine，3% warmup）</li><li>bf16 + gradient checkpointing，max_length 1024</li><li><strong><code>assistant_only_loss=True</code></strong>：损失只覆盖助手回答的字母，不覆盖题干，</li></ul>
+<p>实测监督位点 <strong>3/95</strong>。若退回全序列损失，模型会学着复述长题干而不是作答， 在这类&quot;长题干 + 单字母答案&quot;数据上是灾难性的</p>
+<ul><li>结果：train_loss 1.7635，mean_token_accuracy 0.667，训练 726 s（含 staging 共 951 s）</li></ul>
+<h3>3.3 GRPO</h3>
+<ul><li>从 SFT 合并权重继续；r=16，lr 1e-5，num_generations=4，max_completion_length=320</li><li>两个可验证奖励相加：<strong>格式奖励</strong>（输出为独立字母 A–D）+ <strong>准确率奖励</strong>（字母等于标准答案）</li><li>200 步，训练 372 s（含合并保存共 658 s）</li><li>不需要奖励模型：答案可校验——这是选 GRPO 而非 PPO 的直接原因，也省掉一个 7B 价值网络</li></ul>
+<h3>3.4 评测一致性</h3>
+<p>baseline 与训练后评测<strong>只有 MODEL_PATH 不同</strong>，代码、提示词模板、few-shot 数、 解码参数完全一致。提示词渲染器（<code>common/bench.py</code>）由训练与评测共用，确保模型训练时 见到的字符串形状就是被打分的形状。这是&quot;差值归因于权重&quot;而非&quot;两套脚本差异&quot;的唯一保证。</p>
+<hr>
+<h2>4. 结果</h2>
+<h3>4.1 逐任务</h3>
+<table><thead><tr><th>任务</th><th>n</th><th>baseline</th><th>SFT</th><th>SFT+GRPO</th><th>Δ(baseline→GRPO)</th></tr></thead><tbody><tr><td>C-Eval 电气工程师</td><td>339</td><td>0.6047</td><td>0.6342</td><td>0.6313</td><td><strong>+2.65 pp</strong></td></tr><tr><td>CMMLU 电气工程</td><td>172</td><td>0.8605</td><td>0.8605</td><td>0.8605</td><td>0.00 pp</td></tr><tr><td>MMLU EE</td><td>145</td><td>0.7172</td><td>0.7034</td><td>0.7034</td><td>−1.38 pp</td></tr></tbody></table>
+<h3>4.2 显著性检验</h3>
+<p>先做双比例 z 检验（独立样本假设），再做 <strong>McNemar 配对检验</strong>——同一批题前后各跑一次， 配对口径更有力，是更合适的统计量。两者结论一致：</p>
+<table><thead><tr><th>对比</th><th>新增答对</th><th>新增答错</th><th>净变化</th><th>McNemar 精确 p</th></tr></thead><tbody><tr><td>baseline → SFT（主指标 339 题）</td><td>26</td><td>16</td><td><strong>+10</strong></td><td>0.164</td></tr><tr><td>baseline → SFT+GRPO（主指标 339 题）</td><td>23</td><td>14</td><td><strong>+9</strong></td><td>0.188</td></tr><tr><td>baseline → SFT（656 题）</td><td>37</td><td>29</td><td>+8</td><td>0.389</td></tr><tr><td>baseline → SFT+GRPO（656 题）</td><td>34</td><td>27</td><td>+7</td><td>0.443</td></tr></tbody></table>
+<p>CMMLU 前后完全无变化（各 6 题进出，净 0），MMLU 净 −2 题。 <strong>结论：净提升约 9~10 题 / 339 题，方向稳定为正，但 p≈0.17~0.19，未达显著。</strong> 要测到这个效应量的显著性，评测集需再扩大约 3~4 倍。</p>
+<h3>4.3 耗时与成本</h3>
+<table><thead><tr><th>阶段</th><th>耗时</th></tr></thead><tbody><tr><td>baseline 评测</td><td>209.6 s</td></tr><tr><td>SFT 训练</td><td>951.4 s（纯训练 726 s）</td></tr><tr><td>SFT 评测</td><td>207.0 s</td></tr><tr><td>GRPO 训练</td><td>657.7 s（纯训练 372 s）</td></tr><tr><td>GRPO 评测</td><td>201.6 s</td></tr><tr><td>汇总对比</td><td>0.2 s</td></tr><tr><td><strong>合计</strong></td><td><strong>2228.5 s ≈ 37 分钟</strong></td></tr></tbody></table>
+<p>gn7t-c16g1.4xlarge 约 11.7 元/小时 → 本轮 GPU 成本约 <strong>7.3 元</strong>。</p>
+<h3>4.4 产物清单</h3>
+<table><thead><tr><th>内容</th><th>路径</th><th>大小</th></tr></thead><tbody><tr><td>SFT 合并权重</td><td><code>output/sft_lora/merged_model/</code></td><td>15.23 GB（4 分片）</td></tr><tr><td>GRPO 合并权重</td><td><code>output/grpo_lora/merged_model/</code></td><td>15.23 GB（4 分片）</td></tr><tr><td>SFT adapter</td><td><code>output/sft_lora/adapter/</code></td><td>161.5 MB</td></tr><tr><td>GRPO adapter</td><td><code>output/grpo_lora/adapter/</code></td><td>161.5 MB</td></tr><tr><td>三次评测结果 + 逐题预测</td><td><code>output/{baseline,sft_finetuned,grpo_finetuned}/</code></td><td>—</td></tr><tr><td>汇总对比</td><td><code>output/comparison.json</code></td><td>—</td></tr><tr><td>镜像</td><td>ACR <code>repo-finetune-electric:elec-v1</code></td><td>10.34 GB，digest <code>02bee213…52d</code></td></tr></tbody></table>
+<hr>
+<h2>5. 分析与失败模式</h2>
+<h3>5.1 为什么 CMMLU 一动不动</h3>
+<p>baseline 已达 0.8605（148/172）。4 选 1 多选题上 0.86 已接近该题库可测上限 （剩余错题多为需精确计算的题目）。这是天花板效应，不是训练无效。</p>
+<h3>5.2 GRPO 为什么没起作用（已定位到根因）</h3>
+<p>从 200 步训练日志最后 39 个记录步统计：</p>
+<table><thead><tr><th>指标</th><th>值</th><th>含义</th></tr></thead><tbody><tr><td><code>frac_reward_zero_std</code></td><td>均值 0.872，<strong>74%（29/39）的步等于 1.0</strong></td><td>组内 4 个采样奖励完全相同</td></tr><tr><td><code>grad_norm</code></td><td><strong>仅 10/39 步非零</strong></td><td>74% 的步没有任何梯度</td></tr><tr><td><code>reward_format</code></td><td>恒为 1.0</td><td>格式早已学会</td></tr><tr><td><code>reward_accuracy</code></td><td>均值 0.772</td><td>多数题本来就会</td></tr><tr><td>生成长度</td><td>恒为 2 token（就是&quot;B&quot;这么长）</td><td>无推理过程</td></tr><tr><td>entropy</td><td>0.0184 → 0.0030</td><td>策略几乎确定性</td></tr></tbody></table>
+<p><strong>根因</strong>：SFT 之后模型对这 570 道提示词在 <code>num_generations=4</code> 下几乎全对，组内优势恒为 零，GRPO 无从学习。这不是超参问题——增加步数只会让策略更确定。 换句话说：GRPO 花了 11 分钟 GPU 时间，梯度只在 26% 的步上流动。</p>
+<p><strong>正确修法</strong>（下一步）：换成当前策略&quot;有时对有时错&quot;的题，即正确率落在 30%~70% 的难度带， 例如多步潮流计算、短路电流计算、继电保护整定这类需要数值推理的题； 或在采样阶段直接过滤全对提示词，并加大 <code>num_generations</code> 到 8。</p>
+<h3>5.3 提升来自哪里</h3>
+<p>SFT 数据里 1058 道物理/计量题与评测的电气工程题<strong>学科相邻但不同</strong>， 且逐题哈希交集为 0，CMMLU/MMLU 用完全不同的题目也未见显著退化，因此不是记忆泄漏。 更可能是模型学会了&quot;只输出字母&quot;的窄分布回答格式。</p>
+<p>但需注意：baseline 在三个任务上 <strong>unparsed 全为 0</strong>，即格式本来就 100% 正确。 所以提升不是&quot;格式修好了&quot;，而是确实多答对了 9~10 道知识题。</p>
+<hr>
+<h2>6. 工程实现中的坑（均已修复并写入代码注释）</h2>
+<ul><li><strong><code>SFTConfig</code> 在 trl 1.19 没有 <code>warmup_ratio</code></strong>，传入直接 TypeError，且在第一步训练之前就崩。 应传 <code>warmup_steps=0.03</code>（float 表示比例）。为此把探测 pod 改成<strong>真实构造 <code>SFTConfig</code>/<code>GRPOConfig</code></strong>，让这类签名漂移在 CPU 阶段暴露，而不是等 GPU 节点开始计费。</li><li><strong><code>--nodepool-info</code> 必须传 JSON</strong>。<code>name=x type=ess</code> 会被当成一个长名字， 报错却是 <code>InvalidParameter.NodePoolName</code>，指向完全错误的原因。</li><li><strong><code>$( )</code> 里的 <code>die</code> 杀不掉父进程</strong>：<code>POOL=$(mk_pool ...)</code> 失败后父进程继续执行并打印 &quot;STAGE PASSED&quot;。已改为函数 <code>return 1</code> + 主进程判空。</li><li><strong>ConfigMap 挂载是软链</strong>，<code>Path(__file__).resolve()</code> 拿不到源码根（<code>parents[1]</code> 指向 <code>..data/</code>），导致 <code>ModuleNotFoundError</code>。已改为优先使用固定容器路径。</li><li><strong>缩容到 0 ≠ 实例释放</strong>：ESS 节点带删除保护，且集群删除后 SNAT 条目仍在， 使 vSwitch 无法删除。teardown 已补齐这两步。</li><li><strong>teardown 非幂等 + <code>set -u</code> 下未定义变量</strong>：在最后一步崩掉，让&quot;已成功释放&quot;看起来像失败。</li></ul>
+<hr>
+<h2>7. 复现方式</h2>
+<pre><code>bash scripts/stage0_check.sh     # 环境/资源/预检，只读
+bash scripts/stage2_build.sh     # ACR 云端构建镜像（需先 push 代码）
+bash scripts/stage3a_cluster.sh  # 建集群 + 节点池（初始 0 节点，不计费）
+bash scripts/stage3b_run.sh      # 建卷 → CPU 探测 → 扩 GPU → 跑流水线
+bash scripts/teardown.sh         # 释放全部资源，幂等可重跑</code></pre>
+<p>资源已全部释放：集群删除、节点池归零、资源组内 ECS 数量 = 0、自建 vSwitch 已删。 仅保留 OSS 产物与 ACR 镜像。</p>
+<hr>
+<h2>8. 下一步建议</h2>
+<ul><li><strong>把评测集扩到 2000+ 题</strong>。339 题的分辨率不足以判断 2~3 pp 的效应；可合并 C-Eval/CMMLU/MMLU 中所有电力相关学科，或引入 ElecBench 的 72 题作定性补充。</li><li><strong>重做 GRPO 提示词池</strong>。筛出 SFT 模型正确率 30%~70% 的题（数值计算类）， 或在采样前过滤全对样本，确保组内方差非零。这是当前最大的浪费点。</li><li><strong>验证更多 SFT epoch</strong>。目前 1 epoch 149 步即结束，loss 仍在下降； 但继续训练有过拟合小众题库的风险，需留验证集观察。</li><li>若要以结论形式对外汇报，建议以 <strong>+5 pp 以上</strong>为目标重新设计数据 （更多电力专业真题、计算类题目），而不是在现有数据上调参。</li></ul>
+</body></html>
